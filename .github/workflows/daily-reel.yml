@@ -30,15 +30,15 @@ jobs:
       - name: Install Python packages
         run: |
           python -m pip install --upgrade pip
-          pip install pillow numpy edge-tts
+          pip install pillow numpy edge-tts yt-dlp
 
-      - name: Generate and render daily 1080x1920 Reel
+      - name: Research live outlier topic (ig-viral / yt-viral) and render Reel
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           python scripts/generate_daily_reel.py
 
-      - name: Create public GitHub Release with reel.mp4
+      - name: Create public GitHub Release with reel.mp4 and research swipe file
         id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -50,7 +50,7 @@ jobs:
             TAG="reel-${DATE}-${SUFFIX}"
           fi
           SLUG=$(python -c "import json; print(json.load(open('out/metadata.json'))['slug'])")
-          gh release create "$TAG" out/reel.mp4 out/caption.txt out/metadata.json \
+          gh release create "$TAG" out/reel.mp4 out/caption.txt out/metadata.json out/swipe.md \
             --title "Reel ${DATE} — ${SLUG}" \
             --notes-file out/script.md
           ASSET_URL=$(gh release view "$TAG" --json assets --jq '.assets[] | select(.name=="reel.mp4") | .url')

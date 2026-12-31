@@ -1,8 +1,16 @@
 """Daily Cloud Instagram Reel Generator for Chapter ZeroBear.
-Runs in GitHub Actions (no PC required) at 12:30 UTC (6:00 PM IST).
-Uses the bundled ig-* / yt-* scoring & linting tools, free edge-tts neural narration,
-Wikimedia Commons public-domain imagery (with cinematic procedural backdrop fallback),
-ambient soundtrack synthesis, Pillow kinetic captions, and FFmpeg (-14 LUFS, 1080x1920)."""
+Zero local/hardcoded topics! Uses the authentic ig-viral / yt-viral outlier research workflow:
+  1. Queries public YouTube Shorts listings (no login, no Instagram scraping) via yt-dlp.
+  2. Computes each channel's median views and ranks outliers via tools/ig-viral/swipe.py
+     and tools/yt-viral/swipe.py.
+  3. Reads the winning outlier's hook formula (and optionally first-3s transcript), picks an
+     unused topic not in topic_log.json, and fact-checks via Wikipedia REST API.
+  4. Drafts an ORIGINAL 30-42s English script (via GEMINI_API_KEY if set, else built strictly
+     from live Wikipedia facts + winning hook formula — never copying the source creator's script).
+  5. Validates with tools/ig-reel/hookscore.py, beats.py, ig-human/humanize.py, detect.py,
+     ig-caption/caption.py, and yt-package/title.py.
+  6. Renders a 1080x1920 30fps H.264/AAC Reel (-14 LUFS) with free edge-tts narration,
+     Wikimedia archival imagery, ambient soundtrack, and kinetic safe-zone captions."""
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +20,7 @@ import math
 import os
 import random
 import re
+import statistics
 import subprocess
 import sys
 import urllib.parse
@@ -27,173 +36,11 @@ TOOLS = ROOT / "tools"
 OUT = ROOT / "out"
 OUT.mkdir(parents=True, exist_ok=True)
 LOG_PATH = ROOT / "topic_log.json"
+CHANNELS_PATH = ROOT / "research_channels.json"
 
 W, H, FPS = 1080, 1920, 30
 SR = 48000
-
-# Curated verified fallback bank (used if GEMINI_API_KEY is unset or unavailable)
-TOPIC_BANK = [
-    {
-        "slug": "theog-1946-first-democracy",
-        "eyebrow": "UNTOLD INDIAN HISTORY  •  1946",
-        "hooks": [
-            "India's first democratic state wasn't declared in 1947. It happened in a tiny Himalayan town.",
-            "Two years before the princely states merged, one small Himachal town voted itself free.",
-            "Almost nobody knows which Indian kingdom became the very first democracy in 1946.",
-        ],
-        "beats": [
-            "India's first democratic state wasn't declared in 1947. It happened in a tiny Himalayan town.",
-            "In 1926, heavy taxes and unpaid forced labor pushed the people of Theog past their breaking point.",
-            "By 1927, the Praja Mandal movement had ignited resistance in the hills near Shimla.",
-            "Twenty years later, on August 16, 1946, Theog became the first princely state in India to declare popular rule.",
-            "One small town proved democracy could begin long before the map was redrawn.",
-        ],
-        "wiki_query": "Shimla hills mountains historic",
-        "caption": "India's first democratic princely state started in the hills of Theog in August 1946, a full year before independence.\n\nHistory remembers the big capitals, yet it was a small Himalayan movement built over twenty years that proved people could govern themselves first.\n\nDid you learn this in school? Tell me below.\n\n#indianhistory #himachalpradesh #theog #untoldhistory #shorts",
-        "yt_title": "India's First Democracy Started in a Tiny Himalayan Town",
-        "yt_thumb": "BEFORE 1947",
-    },
-    {
-        "slug": "voyager-golden-record",
-        "eyebrow": "SPACE EXPLORATION  •  1977",
-        "hooks": [
-            "There is a 12-inch gold disc flying 15 billion miles from Earth right now.",
-            "NASA launched a playlist into interstellar space in 1977 and expected it to survive a billion years.",
-            "Humanity sent one message outside our solar system. Here is what we put inside.",
-        ],
-        "beats": [
-            "There is a 12-inch gold disc flying 15 billion miles from Earth right now.",
-            "In 1977, Carl Sagan's team bolted a gold-plated copper record onto both Voyager spacecraft.",
-            "It carries greetings in 55 languages, thunder, a heartbeat, and music from Bach to Indian classical vocalist Kesarbai Kerkar.",
-            "Even the cover is engraved with playback instructions etched in simple physics.",
-            "Long after our oceans change, that tiny gold disc will still be carrying our voices into the dark.",
-        ],
-        "wiki_query": "Voyager Golden Record NASA",
-        "caption": "Two 12-inch gold-plated copper discs are drifting beyond our solar system right now, carrying greetings in 55 languages and Indian classical music by Kesarbai Kerkar.\n\nLaunched in 1977, NASA's Voyager Golden Record was designed to outlive almost everything on Earth.\n\nWhich single song would you add to the next one? Comment below.\n\n#voyager #spacehistory #nasa #sciencefacts #astronomy",
-        "yt_title": "The Gold Record Flying 15 Billion Miles From Earth",
-        "yt_thumb": "STILL FLYING",
-    },
-    {
-        "slug": "ramanujan-1729-taxicab",
-        "eyebrow": "MATHEMATICS  •  1918",
-        "hooks": [
-            "In 1918, a dying mathematician heard a boring taxi number and turned it into a legend.",
-            "GH Hardy called taxi number 1729 dull. Ramanujan solved it in less than two seconds.",
-            "Why do mathematicians still obsess over the number 1729?",
-        ],
-        "beats": [
-            "In 1918, a dying mathematician heard a boring taxi number and turned it into a legend.",
-            "Visiting Srinivasa Ramanujan in a London clinic, G.H. Hardy mentioned he arrived in cab number 1729 and called it dull.",
-            "Ramanujan replied instantly that 1729 is actually a remarkable number.",
-            "It is the smallest positive integer that can be written as the sum of two cubes in two different ways.",
-            "One cubed plus twelve cubed, or nine cubed plus ten cubed. Genius never takes a day off.",
-        ],
-        "wiki_query": "Srinivasa Ramanujan portrait",
-        "caption": "Cab number 1729 sounded ordinary to G.H. Hardy. Srinivasa Ramanujan saw two completely different pairs of cubes in an instant: 1^3 + 12^3 and 9^3 + 10^3.\n\nIt remains the most famous taxicab number in mathematics.\n\nSave this for your next trivia night.\n\n#ramanujan #mathematics #indianhistory #genius #sciencefacts",
-        "yt_title": "Why Mathematicians Still Obsess Over 1729",
-        "yt_thumb": "CAB 1729",
-    },
-    {
-        "slug": "jantar-mantar-samrat-yantra",
-        "eyebrow": "ANCIENT ASTRONOMY  •  1734",
-        "hooks": [
-            "India built a stone sundial in 1734 accurate to two seconds without a single gear.",
-            "Before atomic clocks, Jaipur told time using a 27-meter shadow moving across marble.",
-            "This 300-year-old marble monument still reads solar time more cleanly than most wristwatches.",
-        ],
-        "beats": [
-            "India built a stone sundial in 1734 accurate to two seconds without a single gear.",
-            "Maharaja Sawai Jai Singh II commissioned the Samrat Yantra inside Jaipur's Jantar Mantar.",
-            "Rising 27 meters high, its curved marble quadrants catch a shadow moving at roughly four meters every hour.",
-            "Even today, you can literally watch the seconds crawl across carved stone.",
-            "Pure geometry, sunlight, and patience engineered to outlast three centuries.",
-        ],
-        "wiki_query": "Samrat Yantra Jantar Mantar Jaipur",
-        "caption": "Built in 1734 with stone, marble, and sunlight alone, Jaipur's Samrat Yantra measures local solar time to within about two seconds.\n\nAt 27 meters tall, it remains the world's largest stone sundial.\n\nHave you ever visited Jantar Mantar? Drop a comment.\n\n#jantarmantar #jaipur #astronomy #indianarchitecture #historyfacts",
-        "yt_title": "India's 1734 Stone Sundial Accurate to 2 Seconds",
-        "yt_thumb": "NO GEARS",
-    },
-    {
-        "slug": "apollo-11-memory-size",
-        "eyebrow": "COMPUTING HISTORY  •  1969",
-        "hooks": [
-            "Your phone charger holds more logic than the computer that landed humans on the Moon.",
-            "Apollo 11 navigated 384,000 kilometers to the Moon with 72 kilobytes of memory.",
-            "In 1969, astronauts landed on the Moon with less memory than a single blurry meme.",
-        ],
-        "beats": [
-            "Apollo 11 navigated 384,000 kilometers to the Moon with 72 kilobytes of memory.",
-            "The Apollo Guidance Computer had roughly 4 kilobytes of erasable RAM and 72 kilobytes of fixed rope memory.",
-            "Workers literally wove copper wires through magnetic rings by hand to store the flight code.",
-            "Margaret Hamilton's team designed it to shed low-priority tasks mid-landing instead of crashing.",
-            "Big results rarely wait for bigger tools. They wait for clearer engineering.",
-        ],
-        "wiki_query": "Apollo Guidance Computer MIT",
-        "caption": "The Apollo Guidance Computer helped land humans on the Moon with around 4 KB of erasable RAM and 72 KB of fixed magnetic rope memory.\n\nEvery line of flight software mattered when there was no room for bloat.\n\nWhat's the smallest tool that gave you the biggest result?\n\n#apollo11 #computerscience #nasa #spacehistory #engineering",
-        "yt_title": "Landing on the Moon With 72 KB of Memory",
-        "yt_thumb": "72 KB ONLY",
-    },
-    {
-        "slug": "library-of-ashurbanipal",
-        "eyebrow": "ANCIENT HISTORY  •  668 BCE",
-        "hooks": [
-            "The world's oldest surviving books survived a fire that was meant to destroy them.",
-            "Most ancient libraries burned to ash. This one was baked into permanence.",
-            "When Nineveh burned in 612 BCE, the fire accidentally saved 30,000 stories.",
-        ],
-        "beats": [
-            "The world's oldest surviving books survived a fire that was meant to destroy them.",
-            "King Ashurbanipal gathered tens of thousands of clay tablets inside his library at Nineveh.",
-            "When invaders burned the palace in 612 BCE, the parchment vanished forever.",
-            "Yet the flames baked the wet clay tablets hard like ceramic bricks, preserving epics like Gilgamesh for 2,600 years.",
-            "Sometimes the fire meant to erase a story is the exact thing that makes it permanent.",
-        ],
-        "wiki_query": "Cuneiform tablet British Museum",
-        "caption": "When Nineveh burned in 612 BCE, the flames destroyed wood and papyrus — yet baked King Ashurbanipal's clay tablets hard like stone.\n\nThat single accident preserved around 30,000 fragments, including the Epic of Gilgamesh.\n\nFollow for one untold story every evening.\n\n#ancienthistory #archaeology #books #historyfacts #storytelling",
-        "yt_title": "The Fire That Accidentally Saved 30,000 Books",
-        "yt_thumb": "2,600 YEARS",
-    },
-    {
-        "slug": "isro-first-rocket-bicycle",
-        "eyebrow": "SPACE HISTORY  •  1963",
-        "hooks": [
-            "India's space program moved its first rocket nose cone on the back of a bicycle.",
-            "Before Mars and the Moon, India's scientists built rockets inside a coastal church.",
-            "Every world-class mission starts looking much smaller than the movies admit.",
-        ],
-        "beats": [
-            "India's space program moved its first rocket nose cone on the back of a bicycle.",
-            "In 1963, scientists in Thumba, Kerala assembled India's first sounding rocket near St. Mary Magdalene Church.",
-            "Equipment rolled across the sand by bicycle and bullock cart because there was no heavy launch infrastructure yet.",
-            "Six decades later, that same program landed Chandrayaan-3 near the Moon's south pole.",
-            "You do not need a perfect studio to launch something historic.",
-        ],
-        "wiki_query": "Thumba Equatorial Rocket Launching Station",
-        "caption": "In November 1963, parts of India's first sounding rocket were wheeled to the Thumba launch pad by bicycle.\n\nSixty years later, ISRO reached the Moon's south pole with Chandrayaan-3. Humility plus persistence scales further than hype.\n\nTag someone building something from scratch.\n\n#isro #indianhistory #spaceexploration #chandrayaan3 #motivation",
-        "yt_title": "From a Bicycle to the Moon's South Pole",
-        "yt_thumb": "INDIA 1963",
-    },
-    {
-        "slug": "kalka-shimla-102-tunnels",
-        "eyebrow": "ENGINEERING  •  1903",
-        "hooks": [
-            "A mountain railway in Himachal was built with 102 tunnels and zero modern tunnel drills.",
-            "In 1903, engineers carved 96 kilometers up the Himalayas into 864 bridges.",
-            "This narrow-gauge train climbs 1,400 meters up the Shimla hills at walking speed.",
-        ],
-        "beats": [
-            "A mountain railway in Himachal was built with 102 tunnels and zero modern tunnel drills.",
-            "Opened in 1903, the Kalka-Shimla line winds 96 kilometers from the plains into the deodar forests of Solan and Shimla.",
-            "Originally built with 107 tunnels, 102 remain active alongside more than 800 graceful stone-arch bridges.",
-            "In 2008, UNESCO listed the entire route as a World Heritage engineering marvel.",
-            "Proof that moving slower through hard terrain lets you build things that last forever.",
-        ],
-        "wiki_query": "Kalka Shimla Railway bridge",
-        "caption": "Opened in 1903, the Kalka-Shimla Railway climbs from Kalka through Solan up to Shimla across 102 surviving tunnels and over 800 bridges.\n\nUNESCO recognized it in 2008 as a World Heritage mountain railway.\n\nHave you ever ridden the toy train? Comment your favorite station.\n\n#himachalpradesh #solan #shimla #engineering #kalkashimla",
-        "yt_title": "102 Tunnels Carved Into the Himalayas in 1903",
-        "yt_thumb": "102 TUNNELS",
-    },
-]
+HEADERS = {"User-Agent": "DailyReelStudio/1.0 (Educational Reel Research; contact: github.com/kyugantersingh/daily-reels-staging)"}
 
 
 def load_log() -> list[dict]:
@@ -205,25 +52,161 @@ def load_log() -> list[dict]:
     return []
 
 
-def pick_topic_with_gemini(used_slugs: set[str]) -> dict | None:
+def run_tool(rel_path: str, args: list[str]) -> tuple[int, str]:
+    p = TOOLS / rel_path
+    if not p.exists():
+        return -1, ""
+    r = subprocess.run([sys.executable, str(p), *args], capture_output=True, text=True, timeout=30)
+    return r.returncode, (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
+
+
+def discover_outliers(used_ids: set[str]) -> list[dict]:
+    """Run the ig-viral / yt-viral public Shorts outlier search via yt-dlp."""
+    channels = json.loads(CHANNELS_PATH.read_text(encoding="utf-8"))
+    collected_json: list[dict] = []
+    tsv_rows: list[str] = ["account\tfollowers\tmedian\tviews\thook"]
+
+    for handle in channels:
+        url = f"https://www.youtube.com/{handle}/shorts"
+        try:
+            r = subprocess.run(
+                [
+                    sys.executable, "-m", "yt_dlp",
+                    "--flat-playlist", "--playlist-end", "25", "-J",
+                    "--no-warnings", url,
+                ],
+                capture_output=True, text=True, timeout=45,
+            )
+            if r.returncode != 0 or not r.stdout.strip():
+                print(f"[ig-viral] skip {handle}: rc={r.returncode}", file=sys.stderr)
+                continue
+            data = json.loads(r.stdout)
+            entries = [e for e in (data.get("entries") or []) if e and e.get("title") and e.get("view_count")]
+            if len(entries) < 4:
+                print(f"[ig-viral] skip {handle}: fewer than 4 shorts", file=sys.stderr)
+                continue
+            views_list = [int(e["view_count"]) for e in entries if int(e["view_count"]) > 0]
+            if len(views_list) < 4:
+                continue
+            median_views = int(statistics.median(views_list))
+            for e in entries:
+                vid_id = e.get("id", "")
+                title = str(e.get("title", "")).replace("\t", " ").replace("\n", " ").strip()
+                # Strip hashtags from title for cleaner hook/topic analysis
+                clean_title = re.sub(r"\s*#\S+", "", title).strip()
+                views = int(e.get("view_count") or 0)
+                if not clean_title or views <= 0:
+                    continue
+                v_url = f"https://www.youtube.com/watch?v={vid_id}" if vid_id else ""
+                collected_json.append({
+                    "id": vid_id,
+                    "channel": handle,
+                    "title": clean_title,
+                    "views": views,
+                    "median": median_views,
+                    "outlier": round(views / max(1, median_views), 2),
+                    "url": v_url,
+                    "duration": e.get("duration") or 0,
+                })
+                tsv_rows.append(f"{handle}\t\t{median_views}\t{views}\t{clean_title}")
+        except Exception as ex:
+            print(f"[ig-viral] error on {handle}: {ex}", file=sys.stderr)
+
+    if not collected_json:
+        raise RuntimeError("No public YouTube Shorts could be retrieved via yt-dlp; refusing to fall back to local topics.")
+
+    # Save raw research files & run the authentic ig-viral + yt-viral swipe.py tools!
+    tsv_path = OUT / "captured.tsv"
+    json_path = OUT / "collected.json"
+    swipe_md = OUT / "swipe.md"
+    tsv_path.write_text("\n".join(tsv_rows), encoding="utf-8")
+    json_path.write_text(json.dumps(collected_json, indent=2), encoding="utf-8")
+
+    rc_ig, ig_swipe = run_tool("ig-viral/swipe.py", [str(tsv_path), "--out", str(swipe_md), "--json"])
+    run_tool("yt-viral/swipe.py", [str(json_path), "--min", "1.5"])
+
+    # Attach formula classification from ig-viral/swipe.py when available
+    formula_by_hook: dict[str, tuple[str, int | None]] = {}
+    if rc_ig == 0 and ig_swipe:
+        try:
+            parsed = json.loads(ig_swipe)
+            for row in parsed.get("reels", []):
+                formula_by_hook[row.get("hook", "")] = (row.get("formula", "unclassified"), row.get("formula_id"))
+        except Exception:
+            pass
+
+    for item in collected_json:
+        fname, fid = formula_by_hook.get(item["title"], ("unclassified", None))
+        item["formula"] = fname
+        item["formula_id"] = fid
+
+    fresh = [x for x in collected_json if x.get("id") not in used_ids and x["title"].lower() not in used_ids]
+    fresh.sort(key=lambda x: -x["outlier"])
+    return fresh
+
+
+def fetch_wikipedia_facts(query: str) -> dict | None:
+    """Fetch verified factual summary & optional image from Wikipedia API."""
+    clean_q = re.sub(r"[^A-Za-z0-9\s\-']", " ", query)
+    clean_q = re.sub(r"\b(shorts|viral|why|how|the|this|that|what|did|does|you|never|always|really|actually)\b", " ", clean_q, flags=re.I)
+    clean_q = re.sub(r"\s+", " ", clean_q).strip()
+    if len(clean_q) < 4:
+        clean_q = query
+    try:
+        params = urllib.parse.urlencode({"action": "opensearch", "search": clean_q, "limit": "3", "format": "json"})
+        req = urllib.request.Request(f"https://en.wikipedia.org/w/api.php?{params}", headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            os_res = json.loads(r.read().decode("utf-8"))
+        titles = os_res[1] if len(os_res) > 1 else []
+        for title in titles:
+            enc = urllib.parse.quote(title.replace(" ", "_"))
+            sreq = urllib.request.Request(f"https://en.wikipedia.org/api/rest_v1/page/summary/{enc}", headers=HEADERS)
+            with urllib.request.urlopen(sreq, timeout=15) as sr:
+                s = json.loads(sr.read().decode("utf-8"))
+            if s.get("type") == "disambiguation":
+                continue
+            extract = (s.get("extract") or "").strip()
+            if len(extract) >= 120:
+                return {
+                    "title": s.get("title", title),
+                    "extract": extract,
+                    "url": s.get("content_urls", {}).get("desktop", {}).get("page", ""),
+                    "thumbnail": s.get("originalimage", {}).get("source") or s.get("thumbnail", {}).get("source"),
+                }
+    except Exception as e:
+        print(f"[wikipedia] lookup skipped for '{clean_q}': {e}", file=sys.stderr)
+    return None
+
+
+def split_sentences(text: str) -> list[str]:
+    sents = re.split(r"(?<=[.!?])\s+", text.strip())
+    return [s.strip() for s in sents if 18 <= len(s.strip()) <= 200]
+
+
+def craft_original_script_with_gemini(outlier: dict, wiki: dict) -> dict | None:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
         return None
-    prompt = f"""Pick ONE astonishing, 100% factually verifiable real-world story for a 35-42 second English Instagram Reel (history, science, space, Indian heritage, cinema, or engineering).
-Do NOT repeat any of these slugs: {sorted(used_slugs)}.
-Return ONLY valid JSON matching this schema (no markdown fences):
+    prompt = f"""You are running the ig-reel + ig-viral workflow for an English Instagram Reels account (Chapter ZeroBear).
+We discovered this OUTLIER YouTube Short via ig-viral (NEVER copy its wording — borrow only its topic & hook formula!):
+- Channel: {outlier['channel']} ({outlier['outlier']}x its median of {outlier['median']:,} views)
+- Outlier title/topic: "{outlier['title']}"
+- Classified hook formula: {outlier.get('formula')}
+
+Verified factual reference (use ONLY facts supported here; never invent numbers):
+- Wikipedia: {wiki['title']}
+- Facts: {wiki['extract'][:1400]}
+
+Return ONLY valid JSON (no markdown fences):
 {{
-  "slug": "short-kebab-slug",
-  "eyebrow": "CATEGORY  •  YEAR",
-  "hooks": ["hook 1 (max 15 words, specific & punchy)", "hook 2", "hook 3"],
-  "beats": ["spoken beat 1 (matches best hook)", "beat 2", "beat 3", "beat 4", "closing punchy beat 5"],
-  "wiki_query": "2-4 words for Wikimedia Commons archival photo",
-  "caption": "Strong first line under 120 chars, blank line, 2 concise sentences, one question CTA, blank line, 5 lowercase hashtags max",
+  "eyebrow": "CATEGORY  •  SHORT TAG",
+  "hooks": ["original hook 1 (max 15 words, specific)", "original hook 2", "original hook 3"],
+  "beats": ["hook beat matching best hook", "original fact beat 2", "original fact beat 3", "original fact beat 4", "closing punchy insight + subtle loop back to hook"],
+  "caption": "Strong hook line under 120 chars, blank line, 2 crisp sentences grounded in the verified facts, one question CTA, blank line, 5 lowercase hashtags max",
   "yt_title": "Under 55 chars curiosity title",
   "yt_thumb": "2-3 WORD THUMB"
 }}"""
-    models = ["gemini-2.5-flash", "gemini-2.0-flash"]
-    for model in models:
+    for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             body = json.dumps({
@@ -236,31 +219,41 @@ Return ONLY valid JSON matching this schema (no markdown fences):
             txt = data["candidates"][0]["content"]["parts"][0]["text"].strip()
             txt = re.sub(r"^```(?:json)?|```$", "", txt, flags=re.M).strip()
             obj = json.loads(txt)
-            if obj.get("slug") and obj.get("beats") and obj.get("hooks") and obj["slug"] not in used_slugs:
-                obj["source"] = model
+            if obj.get("hooks") and obj.get("beats") and obj.get("caption"):
+                obj["writer"] = model
                 return obj
         except Exception as e:
             print(f"[gemini:{model}] fallback: {e}", file=sys.stderr)
     return None
 
 
-def pick_topic(log: list[dict]) -> dict:
-    used = {entry.get("slug", "") for entry in log}
-    gem = pick_topic_with_gemini(used)
-    if gem:
-        return gem
-    available = [t for t in TOPIC_BANK if t["slug"] not in used]
-    chosen = dict(available[0] if available else random.choice(TOPIC_BANK))
-    chosen["source"] = "curated_bank"
-    return chosen
-
-
-def run_tool(rel_path: str, args: list[str]) -> tuple[int, str]:
-    p = TOOLS / rel_path
-    if not p.exists():
-        return -1, ""
-    r = subprocess.run([sys.executable, str(p), *args], capture_output=True, text=True, timeout=20)
-    return r.returncode, (r.stdout + ("\n" + r.stderr if r.stderr else "")).strip()
+def craft_original_script_from_facts(outlier: dict, wiki: dict) -> dict:
+    """Deterministic fallback writer grounded 100% in the LIVE discovered outlier + Wikipedia facts."""
+    sents = split_sentences(wiki["extract"])
+    core = sents[:4] if len(sents) >= 4 else (sents + [f"The story of {wiki['title']} continues to surprise researchers today."])[:4]
+    title_clean = wiki["title"]
+    hooks = [
+        f"Most people overlook one fact about {title_clean}.",
+        f"Here is why {title_clean} keeps showing up in viral stories right now.",
+        f"Stop and look closer at what {title_clean} actually did.",
+    ]
+    beats = [hooks[0], *core[:3], f"Next time you hear about {title_clean}, remember how deep the real story goes."]
+    tag_word = re.sub(r"[^a-z0-9]", "", title_clean.lower())[:18] or "science"
+    caption = (
+        f"Here is what makes {title_clean} one of the most fascinating stories worth knowing today.\n\n"
+        f"{core[0]} {core[1] if len(core) > 1 else ''}\n\n"
+        f"Did you already know this? Tell me in the comments.\n\n"
+        f"#{tag_word} #historyfacts #sciencefacts #explained #reels"
+    )
+    return {
+        "eyebrow": f"IG-VIRAL OUTLIER  •  {outlier['outlier']:.1f}X",
+        "hooks": hooks,
+        "beats": beats,
+        "caption": caption,
+        "yt_title": f"The Surprising Truth About {title_clean}"[:58],
+        "yt_thumb": "REAL STORY",
+        "writer": "wikipedia_fact_composer",
+    }
 
 
 def run_skill_checks(topic: dict) -> dict:
@@ -279,22 +272,21 @@ def run_skill_checks(topic: dict) -> dict:
                 best_num = val
                 frag = m.group(2).rstrip(".").strip().lower()
                 for h in topic["hooks"]:
-                    if h.lower().startswith(frag[:24]):
+                    if h.lower().startswith(frag[:20]):
                         best_hook = h
                         break
     topic["beats"][0] = best_hook
     scores["best_hook_score"] = best_num
 
-    # Clean script & caption with humanize.py
-    script_raw = "\n\n".join(topic["beats"])
+    # Clean script & caption with real ig-human tools
     s_raw = OUT / "script_raw.txt"
     s_clean = OUT / "script_clean.txt"
-    s_raw.write_text(script_raw, encoding="utf-8")
+    s_raw.write_text("\n\n".join(topic["beats"]), encoding="utf-8")
     run_tool("ig-human/humanize.py", [str(s_raw), "--out", str(s_clean)])
     if s_clean.exists() and s_clean.read_text(encoding="utf-8").strip():
-        cleaned_lines = [ln.strip() for ln in s_clean.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        if len(cleaned_lines) >= 3:
-            topic["beats"] = cleaned_lines
+        cleaned = [ln.strip() for ln in s_clean.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        if len(cleaned) >= 3:
+            topic["beats"] = cleaned
     _, detect_out = run_tool("ig-human/detect.py", [str(s_clean if s_clean.exists() else s_raw)])
     scores["detect_script"] = detect_out[:800]
 
@@ -315,14 +307,29 @@ def run_skill_checks(topic: dict) -> dict:
     return scores
 
 
+def download_image(url: str | None, dest: Path) -> bool:
+    if not url:
+        return False
+    try:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=20) as r:
+            data = r.read()
+        if len(data) < 5000:
+            return False
+        dest.write_bytes(data)
+        Image.open(dest).verify()
+        return True
+    except Exception:
+        return False
+
+
 def fetch_wikimedia_image(query: str, dest: Path) -> bool:
     try:
-        headers = {"User-Agent": "DailyReelStudio/1.0 (Educational History Reels)"}
         params = urllib.parse.urlencode({
             "action": "query", "format": "json", "list": "search",
             "srsearch": f"{query} filetype:bitmap", "srnamespace": "6", "srlimit": "6",
         })
-        req = urllib.request.Request(f"https://commons.wikimedia.org/w/api.php?{params}", headers=headers)
+        req = urllib.request.Request(f"https://commons.wikimedia.org/w/api.php?{params}", headers=HEADERS)
         with urllib.request.urlopen(req, timeout=15) as r:
             res = json.loads(r.read().decode("utf-8"))
         for it in res.get("query", {}).get("search", []):
@@ -330,44 +337,26 @@ def fetch_wikimedia_image(query: str, dest: Path) -> bool:
                 "action": "query", "format": "json", "titles": it["title"],
                 "prop": "imageinfo", "iiprop": "url|size|mime", "iiurlwidth": "1200",
             })
-            ireq = urllib.request.Request(f"https://commons.wikimedia.org/w/api.php?{ip}", headers=headers)
+            ireq = urllib.request.Request(f"https://commons.wikimedia.org/w/api.php?{ip}", headers=HEADERS)
             with urllib.request.urlopen(ireq, timeout=15) as ir:
                 page = next(iter(json.loads(ir.read().decode("utf-8")).get("query", {}).get("pages", {}).values()), {})
             ii = (page.get("imageinfo") or [{}])[0]
             if ii.get("mime") in ("image/jpeg", "image/png") and ii.get("width", 0) >= 500:
-                dl = urllib.request.Request(ii.get("thumburl") or ii.get("url"), headers=headers)
-                with urllib.request.urlopen(dl, timeout=20) as dr:
-                    dest.write_bytes(dr.read())
-                return True
+                if download_image(ii.get("thumburl") or ii.get("url"), dest):
+                    return True
     except Exception as e:
-        print(f"[wikimedia] fallback to procedural backdrop: {e}", file=sys.stderr)
+        print(f"[wikimedia] fallback: {e}", file=sys.stderr)
     return False
 
 
 def find_font(bold: bool = True, serif: bool = False) -> str:
-    candidates = []
     if serif and bold:
-        candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
-            "C:/Windows/Fonts/georgiab.ttf",
-            "C:/Windows/Fonts/palab.ttf",
-        ]
+        cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf", "C:/Windows/Fonts/georgiab.ttf"]
     elif bold:
-        candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            "C:/Windows/Fonts/segoeuib.ttf",
-            "C:/Windows/Fonts/arialbd.ttf",
-        ]
+        cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf", "C:/Windows/Fonts/segoeuib.ttf"]
     else:
-        candidates = [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "C:/Windows/Fonts/georgia.ttf",
-            "C:/Windows/Fonts/arial.ttf",
-        ]
-    for c in candidates:
+        cands = ["/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/georgia.ttf"]
+    for c in cands:
         if Path(c).exists():
             return c
     return ""
@@ -393,7 +382,6 @@ def probe_duration(path: Path) -> float:
 
 
 def make_ambient_bed(duration_s: float, dest_wav: Path):
-    """Warm cinematic low-passed D-minor ambient drone pad (subtle, -24 dB under VO)."""
     n = int(SR * (duration_s + 1.0))
     t = np.arange(n, dtype=np.float32) / SR
     freqs = [73.42, 110.00, 146.83, 174.61, 220.00]
@@ -401,7 +389,6 @@ def make_ambient_bed(duration_s: float, dest_wav: Path):
     for idx, f in enumerate(freqs):
         lfo = 0.72 + 0.28 * np.sin(2 * math.pi * (0.07 + idx * 0.019) * t + idx)
         sig += (0.22 / (idx + 1) ** 0.55) * lfo * np.sin(2 * math.pi * f * t)
-    # Soft fade in & out
     fade = min(int(SR * 1.4), n // 4)
     env = np.ones(n, dtype=np.float32)
     env[:fade] = np.linspace(0.0, 1.0, fade)
@@ -415,24 +402,21 @@ def make_ambient_bed(duration_s: float, dest_wav: Path):
         wf.writeframes(pcm.tobytes())
 
 
-def build_backdrop(wiki_img: Path | None, seed: int) -> Image.Image:
-    """Create a rich dark chiaroscuro 1080x1920 vertical canvas with vintage archival blend."""
+def build_backdrop(bg_img: Path | None, seed: int) -> Image.Image:
     rng = random.Random(seed)
     yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
     nx = (xx - W / 2) / (W / 2)
     ny = (yy - H * 0.42) / (H / 2)
     r = np.sqrt(nx * nx + ny * ny)
     bg = np.zeros((H, W, 3), dtype=np.float32)
-    # Midnight obsidian -> warm amber spotlight center
     spot = np.exp(-(r ** 2) / 0.65)
     bg[..., 0] = 10 + 46 * spot
     bg[..., 1] = 8 + 30 * spot
     bg[..., 2] = 12 + 16 * spot
     canvas = Image.fromarray(np.clip(bg, 0, 255).astype(np.uint8), "RGB")
 
-    if wiki_img and wiki_img.exists():
-        photo = Image.open(wiki_img).convert("RGB")
-        # Cover-crop to 1080x1920
+    if bg_img and bg_img.exists():
+        photo = Image.open(bg_img).convert("RGB")
         pw, ph = photo.size
         target_ratio = W / H
         if pw / ph > target_ratio:
@@ -442,13 +426,11 @@ def build_backdrop(wiki_img: Path | None, seed: int) -> Image.Image:
             nh = int(pw / target_ratio)
             photo = photo.crop((0, (ph - nh) // 2, pw, (ph + nh) // 2))
         photo = photo.resize((W, H), Image.Resampling.LANCZOS)
-        # Warm antique documentary grade
         photo = ImageEnhance.Color(photo).enhance(0.55)
         photo = ImageEnhance.Contrast(photo).enhance(1.18)
         photo = ImageEnhance.Brightness(photo).enhance(0.46)
         canvas = Image.blend(canvas, photo, 0.72)
 
-    # Dark vignette + soft golden bokeh particles
     arr = np.array(canvas, dtype=np.float32)
     vig = np.clip(1.0 - 0.62 * (r ** 1.55), 0.22, 1.0)
     arr *= vig[..., None]
@@ -483,9 +465,7 @@ def wrap_text(draw: ImageDraw.ImageDraw, text: str, font, max_w: int) -> list[st
 
 
 def render_beat_card(base_bg: Image.Image, eyebrow: str, beat_text: str, idx: int, total: int, dest_png: Path):
-    """Render one crisp 1080x1920 vertical cinema frame card (safe zones respected)."""
     im = base_bg.copy().convert("RGBA")
-    # Subtle Ken Burns crop variation per beat
     scale = 1.0 + 0.035 * idx
     cw, ch = int(W / scale), int(H / scale)
     ox = (W - cw) // 2
@@ -494,47 +474,36 @@ def render_beat_card(base_bg: Image.Image, eyebrow: str, beat_text: str, idx: in
 
     overlay = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(overlay)
-
     gold = (232, 193, 112, 255)
     gold_soft = (218, 190, 134, 210)
     ivory = (250, 243, 228, 255)
 
-    # Outer cinema brass frame
-    pad = 58
-    d.rectangle([pad, 150, W - pad, H - 230], outline=(232, 193, 112, 95), width=2)
-    # Center translucent readability panel
-    d.rounded_rectangle([84, 620, W - 84, 1320], radius=34, fill=(10, 8, 10, 162), outline=(232, 193, 112, 90), width=2)
+    d.rectangle([58, 150, W - 58, H - 230], outline=(232, 193, 112, 95), width=2)
+    d.rounded_rectangle([84, 610, W - 84, 1330], radius=34, fill=(10, 8, 10, 166), outline=(232, 193, 112, 92), width=2)
 
-    f_eye = load_pil_font(28, bold=True, serif=False)
+    f_eye = load_pil_font(27, bold=True, serif=False)
     f_num = load_pil_font(34, bold=True, serif=True)
-    f_main = load_pil_font(58 if idx == 0 else 50, bold=True, serif=True)
+    f_main = load_pil_font(54 if idx == 0 else 46, bold=True, serif=True)
     f_foot = load_pil_font(24, bold=False, serif=False)
 
-    # Top eyebrow
-    eb = eyebrow.upper()
+    eb = eyebrow.upper()[:42]
     eb_w = d.textbbox((0, 0), eb, font=f_eye)[2]
     d.text(((W - eb_w) // 2, 224), eb, font=f_eye, fill=gold_soft)
-    # Hairline gold rule under eyebrow
     d.line([(W // 2 - 140, 274), (W // 2 + 140, 274)], fill=(232, 193, 112, 165), width=2)
 
-    # Beat counter badge
     tag = f"{idx + 1:02d} / {total:02d}"
     tw = d.textbbox((0, 0), tag, font=f_num)[2]
-    d.text(((W - tw) // 2, 668), tag, font=f_num, fill=gold)
+    d.text(((W - tw) // 2, 660), tag, font=f_num, fill=gold)
 
-    # Main kinetic text block centered cleanly inside 9:16 safe area
     lines = wrap_text(d, beat_text, f_main, W - 230)
-    line_h = 74 if idx == 0 else 66
-    block_h = len(lines) * line_h
-    y = 970 - block_h // 2
+    line_h = 68 if idx == 0 else 60
+    y = 975 - (len(lines) * line_h) // 2
     for ln in lines:
         lw = d.textbbox((0, 0), ln, font=f_main)[2]
-        # Crisp shadow
         d.text(((W - lw) // 2 + 3, y + 4), ln, font=f_main, fill=(0, 0, 0, 210))
         d.text(((W - lw) // 2, y), ln, font=f_main, fill=ivory)
         y += line_h
 
-    # Subtle bottom brand mark & progress bar
     brand = "CHAPTER ZEROBEAR"
     bw = d.textbbox((0, 0), brand, font=f_foot)[2]
     d.text(((W - bw) // 2, H - 305), brand, font=f_foot, fill=gold_soft)
@@ -543,11 +512,10 @@ def render_beat_card(base_bg: Image.Image, eyebrow: str, beat_text: str, idx: in
     fill_x = bar_x0 + int((bar_x1 - bar_x0) * ((idx + 1) / total))
     d.rectangle([bar_x0, bar_y, fill_x, bar_y + 6], fill=gold)
 
-    merged = Image.alpha_composite(im, overlay).convert("RGB")
-    merged.save(dest_png, quality=95)
+    Image.alpha_composite(im, overlay).convert("RGB").save(dest_png, quality=95)
 
 
-def build_video(topic: dict) -> Path:
+def build_video(topic: dict, bg_img: Path | None) -> Path:
     beats = topic["beats"]
     vo_files, durs = [], []
     for i, text in enumerate(beats):
@@ -557,24 +525,20 @@ def build_video(topic: dict) -> Path:
         vo_files.append(mp3)
         durs.append(d)
 
-    wiki_img = OUT / "wiki_bg.jpg"
-    has_img = fetch_wikimedia_image(topic.get("wiki_query", topic["slug"].replace("-", " ")), wiki_img)
-    base_bg = build_backdrop(wiki_img if has_img else None, seed=hash(topic["slug"]) & 0xFFFF)
+    base_bg = build_backdrop(bg_img, seed=hash(topic["slug"]) & 0xFFFF)
 
-    # Render each beat segment clip (Ken Burns subtle zoom + crossfade-ready clean cut)
     seg_mp4s = []
     for i, (text, dur, mp3) in enumerate(zip(beats, durs, vo_files)):
         png = OUT / f"card_{i:02d}.png"
         render_beat_card(base_bg, topic["eyebrow"], text, i, len(beats), png)
         seg = OUT / f"seg_{i:02d}.mp4"
         frames = max(15, int(math.ceil(dur * FPS)))
-        zoom_expr = f"min(zoom+0.0008,1.06)"
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-loop", "1", "-t", f"{dur:.3f}", "-i", str(png),
             "-i", str(mp3),
             "-filter_complex",
-            f"[0:v]zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},format=yuv420p[v];"
+            f"[0:v]zoompan=z='min(zoom+0.0008,1.06)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={FPS},format=yuv420p[v];"
             f"[1:a]apad=pad_dur=0.35,aresample={SR}[a]",
             "-map", "[v]", "-map", "[a]",
             "-t", f"{dur:.3f}",
@@ -585,7 +549,6 @@ def build_video(topic: dict) -> Path:
         subprocess.run(cmd, check=True)
         seg_mp4s.append(seg)
 
-    # Concat segments
     concat_txt = OUT / "concat.txt"
     concat_txt.write_text("\n".join(f"file '{p.as_posix()}'" for p in seg_mp4s), encoding="utf-8")
     vo_video = OUT / "combined_vo.mp4"
@@ -602,10 +565,9 @@ def build_video(topic: dict) -> Path:
     final_mp4 = OUT / "reel.mp4"
     subprocess.run([
         "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        "-i", str(vo_video),
-        "-i", str(amb_wav),
+        "-i", str(vo_video), "-i", str(amb_wav),
         "-filter_complex",
-        "[0:a]volume=1.0[vo];[1:a]volume=0.32[bg];[vo][bg]amix=inputs=2:duration=first:normalize=0,"
+        "[0:a]volume=1.0[vo];[1:a]volume=0.30[bg];[vo][bg]amix=inputs=2:duration=first:normalize=0,"
         "loudnorm=I=-14:TP=-1.5:LRA=11[aout]",
         "-map", "0:v", "-map", "[aout]",
         "-c:v", "libx264", "-preset", "medium", "-crf", "20", "-pix_fmt", "yuv420p",
@@ -620,23 +582,59 @@ def build_video(topic: dict) -> Path:
 def main():
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
     log = load_log()
-    topic = pick_topic(log)
+    used_ids = {e.get("outlier_id", "") for e in log} | {e.get("slug", "") for e in log} | {e.get("wiki_title", "").lower() for e in log if e.get("wiki_title")}
+
+    # 1. LIVE ig-viral / yt-viral outlier research (NO local topic bank!)
+    outliers = discover_outliers(used_ids)
+    chosen_outlier, wiki = None, None
+    for cand in outliers[:15]:
+        w = fetch_wikipedia_facts(cand["title"])
+        if w and w["title"].lower() not in used_ids:
+            chosen_outlier, wiki = cand, w
+            break
+    if not chosen_outlier or not wiki:
+        raise RuntimeError("Could not match any live ig-viral outlier to a verified Wikipedia topic today.")
+
+    # 2. Write completely ORIGINAL script grounded in verified facts + winning outlier hook formula
+    topic = craft_original_script_with_gemini(chosen_outlier, wiki) or craft_original_script_from_facts(chosen_outlier, wiki)
+    topic["slug"] = re.sub(r"[^a-z0-9]+", "-", wiki["title"].lower()).strip("-")[:48]
+
+    # 3. Validate with real ig-reel, ig-human, ig-caption, yt-package tools
     scores = run_skill_checks(topic)
-    final_mp4 = build_video(topic)
+
+    # 4. Fetch matching background imagery (Wikipedia original image -> Wikimedia Commons fallback)
+    bg_img = OUT / "bg_photo.jpg"
+    has_bg = download_image(wiki.get("thumbnail"), bg_img)
+    if not has_bg:
+        has_bg = fetch_wikimedia_image(wiki["title"], bg_img)
+
+    # 5. Render 1080x1920 Reel
+    final_mp4 = build_video(topic, bg_img if has_bg else None)
     dur = probe_duration(final_mp4)
     size_bytes = final_mp4.stat().st_size
 
     (OUT / "caption.txt").write_text(topic["caption"], encoding="utf-8")
     (OUT / "script.md").write_text(
-        f"# {topic['slug']}\n\n**Eyebrow:** {topic['eyebrow']}\n**Source:** {topic.get('source')}\n\n"
+        f"# {wiki['title']}\n\n"
+        f"- **Outlier inspiration (ig-viral):** {chosen_outlier['channel']} — {chosen_outlier['outlier']}x median ({chosen_outlier['views']:,} views)\n"
+        f"- **Formula:** {chosen_outlier.get('formula')}\n"
+        f"- **Fact source:** {wiki.get('url')}\n"
+        f"- **Writer:** {topic.get('writer')}\n\n"
         + "\n\n".join(f"{i+1}. {b}" for i, b in enumerate(topic["beats"])),
         encoding="utf-8",
     )
     meta = {
         "date": today,
         "slug": topic["slug"],
-        "eyebrow": topic["eyebrow"],
-        "source": topic.get("source"),
+        "wiki_title": wiki["title"],
+        "wiki_url": wiki.get("url"),
+        "outlier_id": chosen_outlier.get("id"),
+        "outlier_channel": chosen_outlier["channel"],
+        "outlier_multiple": chosen_outlier["outlier"],
+        "outlier_views": chosen_outlier["views"],
+        "outlier_median": chosen_outlier["median"],
+        "outlier_formula": chosen_outlier.get("formula"),
+        "writer": topic.get("writer"),
         "duration_s": round(dur, 2),
         "size_bytes": size_bytes,
         "best_hook_score": scores.get("best_hook_score"),
@@ -648,12 +646,15 @@ def main():
     log.append({
         "date": today,
         "slug": topic["slug"],
-        "source": topic.get("source"),
+        "wiki_title": wiki["title"],
+        "outlier_id": chosen_outlier.get("id"),
+        "outlier_channel": chosen_outlier["channel"],
+        "outlier_multiple": chosen_outlier["outlier"],
         "duration_s": round(dur, 2),
         "best_hook_score": scores.get("best_hook_score"),
     })
     LOG_PATH.write_text(json.dumps(log[-365:], indent=2), encoding="utf-8")
-    print(f"REEL_READY: {final_mp4} | slug={topic['slug']} | dur={dur:.2f}s | bytes={size_bytes:,} | hook={scores.get('best_hook_score')}")
+    print(f"REEL_READY: {final_mp4} | topic={wiki['title']} | outlier={chosen_outlier['outlier']}x ({chosen_outlier['channel']}) | dur={dur:.2f}s | bytes={size_bytes:,}")
 
 
 if __name__ == "__main__":
