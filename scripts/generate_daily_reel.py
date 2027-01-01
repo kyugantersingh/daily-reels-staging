@@ -653,19 +653,58 @@ def build_video(topic: dict, bg_img: Path | None) -> Path:
     return final_mp4
 
 
+def load_pinned_topic() -> dict | None:
+    p = ROOT / "pinned_topic.json"
+    if not p.exists():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("title"):
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def clear_pinned_topic():
+    p = ROOT / "pinned_topic.json"
+    p.write_text("{}\n", encoding="utf-8")
+
+
 def main():
     today = dt.datetime.now(dt.timezone(dt.timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
     log = load_log()
     used_ids = {e.get("outlier_id", "") for e in log} | {e.get("slug", "") for e in log} | {e.get("wiki_title", "").lower() for e in log if e.get("wiki_title")}
 
-    # 1. LIVE ig-viral / yt-viral outlier research (NO local topic bank!)
-    outliers = discover_outliers(used_ids)
+    # 1. Use one-shot pinned live outlier topic (from our ig-viral YouTube Shorts scan) if queued,
+    #    otherwise run live automatic ig-viral / yt-viral discovery!
+    pinned = load_pinned_topic()
     chosen_outlier, wiki = None, None
-    for cand in outliers[:15]:
-        w = fetch_wikipedia_facts(cand["title"])
-        if w and w["title"].lower() not in used_ids:
-            chosen_outlier, wiki = cand, w
-            break
+    if pinned:
+        chosen_outlier = pinned
+        w = fetch_wikipedia_facts(pinned.get("wiki_query") or pinned["title"])
+        if pinned.get("secondary_wiki") and w:
+            w2 = fetch_wikipedia_facts(pinned["secondary_wiki"])
+            if w2:
+                w["extract"] = w["extract"] + " " + w2["extract"]
+        if w:
+            wiki = w
+        clear_pinned_topic()
+        # Ensure swipe.md exists for the release step
+        (OUT / "swipe.md").write_text(
+            f"# Swipe file (pinned live YouTube Shorts outlier)\n\n"
+            f"## {pinned.get('outlier', 1.0):.2f}x  {pinned.get('formula', 'unclassified')}  ({pinned.get('channel', '')})\n"
+            f"- views: {int(pinned.get('views', 0)):,}  baseline: {int(pinned.get('median', 0)):,}\n"
+            f"- hook: \"{pinned['title']}\"\n",
+            encoding="utf-8",
+        )
+    else:
+        outliers = discover_outliers(used_ids)
+        for cand in outliers[:15]:
+            w = fetch_wikipedia_facts(cand["title"])
+            if w and w["title"].lower() not in used_ids:
+                chosen_outlier, wiki = cand, w
+                break
     if not chosen_outlier or not wiki:
         raise RuntimeError("Could not match any live ig-viral outlier to a verified Wikipedia topic today.")
 

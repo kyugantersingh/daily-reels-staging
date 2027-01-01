@@ -85,13 +85,13 @@ jobs:
               print("ZAPIER_STATUS:", r.status, r.read().decode("utf-8", "replace")[:400])
           PY
 
-      - name: Commit updated topic_log.json
+      - name: Commit updated topic_log.json and pinned_topic.json
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add topic_log.json
+          git add topic_log.json pinned_topic.json
           if git diff --cached --quiet; then
-            echo "No topic_log changes."
+            echo "No state changes."
           else
             git commit -m "Log reel ${GITHUB_RUN_NUMBER}"
             git push
