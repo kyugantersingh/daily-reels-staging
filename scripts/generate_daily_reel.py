@@ -280,7 +280,7 @@ Return ONLY valid JSON (no markdown fences):
   "yt_title": "Under 55 chars curiosity title",
   "yt_thumb": "2-3 WORD THUMB"
 }}"""
-    for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+    for model in ("gemini-3.8-flash", "gemini-3.5-flash-lite"):
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
             body = json.dumps({
