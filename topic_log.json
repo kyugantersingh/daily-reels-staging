@@ -8,5 +8,15 @@
     "outlier_multiple": 5.89,
     "duration_s": 43.8,
     "best_hook_score": 92.6
+  },
+  {
+    "date": "2027-01-01",
+    "slug": "heart-transplantation",
+    "wiki_title": "Heart transplantation",
+    "outlier_id": "yt:kurzgesagt-two-hearts",
+    "outlier_channel": "@kurzgesagt",
+    "outlier_multiple": 3.26,
+    "duration_s": 29.47,
+    "best_hook_score": 58.2
   }
 ]
